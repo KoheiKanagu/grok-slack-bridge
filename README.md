@@ -95,6 +95,15 @@ uv run grok-slack-bridge remote off
 - 長い応答は **チャットメッセージ分割**のみ
 - ユーザー発話ミラー: `MIRROR_USER_PROMPTS=1` で有効（**既定オフ** — 秘密がプロンプトに混ざる可能性）
 
+### Slack での操作
+
+| 操作 | やり方 |
+|------|--------|
+| 続きを指示 | スレッドに普通に返信 |
+| 実行中の headless を中断 | **`!cancel`**（このスレッドで `serve` が回した `grok` だけ。TUI は止まらない） |
+
+他の `!` コマンドはありません。cwd / 新規セッションは PC 側（`grok-remote` した場所）で決めます。
+
 ### 注意
 
 - **TUI を開いたまま** Slack 返信で headless resume すると履歴競合の恐れ → 離席時は TUI を閉じるか、見るだけにする
@@ -155,7 +164,7 @@ SLACK_APP_TOKEN=xapp-...
 SLACK_ALLOWED_USERS=U...          # 必須（空は起動拒否）
 SLACK_REMOTE_CHANNEL=C...         # 必須（remote 投稿先）
 GROK_BIN=grok
-GROK_DEFAULT_CWD=~                # !cwd の許可ルートにもなる
+GROK_DEFAULT_CWD=~                # headless 新規の既定 cwd（任意）
 # 無人ツール実行が必要なときだけ:
 # GROK_EXTRA_ARGS=--always-approve
 ```
@@ -165,7 +174,6 @@ GROK_DEFAULT_CWD=~                # !cwd の許可ルートにもなる
 | `SLACK_ALLOWED_USERS` | （必須） | 空は拒否。危険な全開放は `ALLOW_ALL_USERS=1` のみ |
 | `GROK_EXTRA_ARGS` | 空 | `--always-approve` はオプトイン |
 | `MIRROR_USER_PROMPTS` | off | ユーザー発話の Slack ミラー |
-| `CWD_ALLOW_ROOTS` | （なし） | `GROK_DEFAULT_CWD` 以外に `!cwd` を許すルート |
 | `STRICT_THREAD_OWNER` | off | スレッドオーナー以外の継続を拒否 |
 
 状態ファイル: `~/.grok/slack-bridge/mirrors.json`, `sessions.json`（ホーム配下・リポジトリ外）

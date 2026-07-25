@@ -18,31 +18,8 @@ from .slack_post import add_reaction, post_text_to_thread, remove_reaction
 
 log = logging.getLogger(__name__)
 
-HELP_TEXT = """\
-*Grok Slack Bridge*
-
-*本命: PC セッションの remote ミラー*
-1. Mac で Grok TUI を開く
-2. フック導入済みなら TUI で `remote on`（または CLI: `grok-slack-bridge remote on`）
-3. ターン完了ごとに *原文* がこのボット経由で Slack に投稿される
-4. *スレッドに返信* で続きを指示（TUI は閉じている方が安全）
-5. 停止: TUI で `remote off` / CLI `remote off`
-
-*Slack 起点（新規セッション）*
-• DM またはチャンネルで *メンション* して依頼 → headless で新規
-• 同じスレッドに返信で継続
-
-*コマンド*
-• `!help` / `!status` / `!cwd` / `!new` / `!cancel`
-
-*注意*
-• `GROK_EXTRA_ARGS` 既定は `--always-approve`（Slack からの指示でツールが走ります）
-"""
-
-CMD_RE = re.compile(
-    r"^!(help|status|cwd|new|cancel)(?:\s+([\s\S]*))?$",
-    re.IGNORECASE,
-)
+# Only Slack-side control command. Everything else is a normal Grok prompt.
+CANCEL_RE = re.compile(r"^!cancel\s*$", re.IGNORECASE)
 
 
 class Bridge:
@@ -51,8 +28,6 @@ class Bridge:
         self.store = SessionStore(config.state_dir)
         self.mirrors = MirrorStore(config.state_dir)
         self.runner = GrokRunner(config)
-        # Per-thread cwd overrides before a session exists (or for !new).
-        self._cwd_overrides: dict[str, str] = {}
         self._thread_locks: dict[str, threading.Lock] = {}
         self._meta_lock = threading.Lock()
         # event_ts → monotonic time; drop app_mention/message duplicates
@@ -199,18 +174,14 @@ class Bridge:
         if not text:
             return
 
-        cmd_match = CMD_RE.match(text)
-        if cmd_match:
-            self._handle_command(
-                cmd=cmd_match.group(1).lower(),
-                arg=(cmd_match.group(2) or "").strip(),
-                user=user,
-                channel=channel,
-                thread_ts=thread_ts,
-                job_key=job_key,
-                say=say,
-                client=client,
-            )
+        if CANCEL_RE.match(text):
+            if self.runner.cancel(job_key):
+                say(text="実行中の Grok を中断しました。", thread_ts=thread_ts)
+            else:
+                say(
+                    text="このスレッドで実行中のジョブはありません。",
+                    thread_ts=thread_ts,
+                )
             return
 
         self._dispatch_grok(
@@ -225,139 +196,7 @@ class Bridge:
             client=client,
         )
 
-    def _handle_command(
-        self,
-        *,
-        cmd: str,
-        arg: str,
-        user: str,
-        channel: str,
-        thread_ts: str,
-        job_key: str,
-        say,  # noqa: ANN001
-        client,  # noqa: ANN001
-    ) -> None:
-        if cmd == "help":
-            say(text=HELP_TEXT, thread_ts=thread_ts)
-            return
-
-        if cmd == "status":
-            sess = self.store.get(channel, thread_ts)
-            cwd = self._cwd_for(channel, thread_ts, sess)
-            if not sess:
-                say(
-                    text=(
-                        f"*status*\n"
-                        f"• session: _(none yet)_\n"
-                        f"• cwd: `{cwd}`\n"
-                        f"• busy: `{self.runner.is_busy(job_key)}`"
-                    ),
-                    thread_ts=thread_ts,
-                )
-                return
-            say(
-                text=(
-                    f"*status*\n"
-                    f"• session: `{sess.session_id or 'pending'}`\n"
-                    f"• cwd: `{sess.cwd}`\n"
-                    f"• owner: <@{sess.owner_user_id}>\n"
-                    f"• messages: {sess.message_count}\n"
-                    f"• last stop: `{sess.last_stop_reason or '—'}`\n"
-                    f"• busy: `{self.runner.is_busy(job_key)}`"
-                ),
-                thread_ts=thread_ts,
-            )
-            return
-
-        if cmd == "cwd":
-            sess = self.store.get(channel, thread_ts)
-            if not arg:
-                cwd = self._cwd_for(channel, thread_ts, sess)
-                say(text=f"cwd: `{cwd}`", thread_ts=thread_ts)
-                return
-            path = Path(arg).expanduser()
-            if not path.is_absolute():
-                path = (self.config.default_cwd / path).resolve()
-            else:
-                path = path.resolve()
-            if not path.is_dir():
-                say(text=f"ディレクトリがありません: `{path}`", thread_ts=thread_ts)
-                return
-            if not self.config.is_cwd_allowed(path):
-                roots = ", ".join(f"`{r}`" for r in self.config.cwd_allow_roots)
-                say(
-                    text=(
-                        f"cwd は許可ルート配下のみです: {roots}\n"
-                        f"（`GROK_DEFAULT_CWD` / `CWD_ALLOW_ROOTS`）"
-                    ),
-                    thread_ts=thread_ts,
-                )
-                return
-            self._cwd_overrides[job_key] = str(path)
-            if sess and sess.session_id:
-                say(
-                    text=(
-                        f"cwd を `{path}` に設定しました。\n"
-                        f"※ 既存セッション `{sess.session_id}` は元の cwd で続きます。"
-                        f"新しい cwd で始めたい場合は `!new` を使ってください。"
-                    ),
-                    thread_ts=thread_ts,
-                )
-            else:
-                say(text=f"cwd を `{path}` に設定しました。", thread_ts=thread_ts)
-            return
-
-        if cmd == "cancel":
-            if self.runner.cancel(job_key):
-                say(text="実行中の Grok を中断しました。", thread_ts=thread_ts)
-            else:
-                say(
-                    text="このスレッドで実行中のジョブはありません。",
-                    thread_ts=thread_ts,
-                )
-            return
-
-        if cmd == "new":
-            existing = self.store.get(channel, thread_ts)
-            cwd = self._cwd_for(channel, thread_ts, existing)
-            self.store.upsert(
-                ThreadSession(
-                    channel=channel,
-                    thread_ts=thread_ts,
-                    session_id=None,
-                    cwd=cwd,
-                    owner_user_id=user,
-                    message_count=0,
-                )
-            )
-            if not arg:
-                say(
-                    text=(
-                        f"新しいセッションを準備しました。cwd=`{cwd}`\n"
-                        f"次のメッセージから新しい会話になります。"
-                    ),
-                    thread_ts=thread_ts,
-                )
-                return
-            self._dispatch_grok(
-                prompt=arg,
-                user=user,
-                channel=channel,
-                thread_ts=thread_ts,
-                message_ts=thread_ts,
-                job_key=job_key,
-                force_new=True,
-                say=say,
-                client=client,
-            )
-            return
-
-    def _cwd_for(
-        self, channel: str, thread_ts: str, sess: ThreadSession | None
-    ) -> str:
-        key = SessionStore.make_key(channel, thread_ts)
-        if key in self._cwd_overrides:
-            return self._cwd_overrides[key]
+    def _cwd_for(self, sess: ThreadSession | None) -> str:
         if sess:
             return sess.cwd
         return str(self.config.default_cwd)
@@ -438,7 +277,7 @@ class Bridge:
             )
             self.store.upsert(sess)
 
-        cwd = Path(self._cwd_for(channel, thread_ts, sess))
+        cwd = Path(self._cwd_for(sess))
         session_id = None if force_new else (sess.session_id if sess else None)
         if session_id is None and mirror and not force_new:
             session_id = mirror.session_id
