@@ -31,9 +31,10 @@ def main() -> int:
         from .config import Config, should_auto_enable_remote
         from .remote import RemoteError, remote_on
 
-        config = Config.from_env(require_app_token=False)
-        if not should_auto_enable_remote(config):
+        if not should_auto_enable_remote():
             return 0
+
+        config = Config.from_env(require_app_token=False)
 
         session_id = event.get("sessionId") or event.get("session_id")
         if not session_id:

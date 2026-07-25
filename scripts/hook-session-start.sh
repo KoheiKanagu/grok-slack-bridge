@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Grok SessionStart hook → auto remote when GROK_SLACK_REMOTE / AUTO_REMOTE
+# Grok SessionStart hook → auto remote when GROK_SLACK_REMOTE=1 (grok-remote)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ -x "$ROOT/.venv/bin/python" ]]; then

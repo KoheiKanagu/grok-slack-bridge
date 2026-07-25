@@ -57,4 +57,4 @@ echo
 echo "Launch with Slack remote already on:"
 echo "  $ROOT/scripts/grok-remote"
 echo "  # or:  uv run --directory $ROOT grok-slack-bridge grok"
-echo "Always-on for every grok: set AUTO_REMOTE=1 in .env"
+echo "Plain \`grok\` does not enable remote; use grok-remote when you want the mirror."

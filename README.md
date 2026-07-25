@@ -82,8 +82,8 @@ Slack には短い一行（`📡 remote ON · <session-id> · <cwd>`）だけ立
 | やり方 | remote が ON になるタイミング |
 |--------|------------------------------|
 | `grok-remote` / `grok-slack-bridge grok` | 起動時（SessionStart） |
-| `.env` で `AUTO_REMOTE=1` | **すべての** grok 起動時 |
 | CLI `grok-slack-bridge remote on` | すでに開いている TUI に後から付ける |
+| 素の `grok` | 付かない（ミラーしない） |
 
 ```bash
 uv run grok-slack-bridge remote status
@@ -175,7 +175,6 @@ GROK_DEFAULT_CWD=~                # headless 新規の既定 cwd（任意）
 |------|------|------|
 | `SLACK_ALLOWED_USERS` | （必須） | 操作を許可する Slack ユーザー。空は起動拒否 |
 | `GROK_EXTRA_ARGS` | 空 | `--always-approve` はオプトイン |
-| `AUTO_REMOTE` | off | すべての grok 起動で remote ON |
 
 状態ファイル: `~/.grok/slack-bridge/mirrors.json`, `sessions.json`（ホーム配下・リポジトリ外）
 

@@ -37,7 +37,6 @@ class Config:
     state_dir: Path
     slack_chunk_size: int
     remote_channel: str | None
-    auto_remote: bool
 
     @classmethod
     def from_env(cls, *, require_app_token: bool = False) -> Config:
@@ -66,7 +65,6 @@ class Config:
 
         model = os.environ.get("GROK_MODEL", "").strip() or None
         remote_channel = os.environ.get("SLACK_REMOTE_CHANNEL", "").strip() or None
-        auto_remote = env_flag_true("AUTO_REMOTE")
 
         # No auto --always-approve: must opt in via GROK_EXTRA_ARGS
         extra_raw = os.environ.get("GROK_EXTRA_ARGS")
@@ -86,17 +84,12 @@ class Config:
             state_dir=state_dir,
             slack_chunk_size=int(os.environ.get("SLACK_CHUNK_SIZE", "3500")),
             remote_channel=remote_channel,
-            auto_remote=auto_remote,
         )
 
     def is_user_allowed(self, user_id: str) -> bool:
         return user_id in self.allowed_users
 
 
-def should_auto_enable_remote(config: Config) -> bool:
-    """True when this process should enable remote on SessionStart."""
-    if config.auto_remote:
-        return True
-    if env_flag_true("GROK_SLACK_REMOTE"):
-        return True
-    return False
+def should_auto_enable_remote() -> bool:
+    """True when SessionStart should enable remote (grok-remote / `grok-slack-bridge grok`)."""
+    return env_flag_true("GROK_SLACK_REMOTE")
