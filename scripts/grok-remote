@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Start Grok TUI with Slack remote mirror enabled from SessionStart.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export GROK_SLACK_REMOTE=1
+# Load project .env so hooks/bridge share tokens (does not override existing env)
+if [[ -f "$ROOT/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/.env"
+  set +a
+  export GROK_SLACK_REMOTE=1
+fi
+
+if [[ -x "$ROOT/.venv/bin/grok-slack-bridge" ]]; then
+  exec "$ROOT/.venv/bin/python" -m grok_slack_bridge grok "$@"
+fi
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --directory "$ROOT" grok-slack-bridge grok "$@"
+fi
+exec env GROK_SLACK_REMOTE=1 grok "$@"
