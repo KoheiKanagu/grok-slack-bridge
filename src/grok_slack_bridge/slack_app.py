@@ -54,7 +54,21 @@ class Bridge:
         if not self.config.slack_app_token:
             raise SystemExit("SLACK_APP_TOKEN is required for serve")
         handler = SocketModeHandler(self.app, self.config.slack_app_token)
-        handler.start()
+        try:
+            # start() connects then blocks on Event().wait(); Ctrl+C raises
+            # KeyboardInterrupt here rather than a clean signal shutdown.
+            handler.start()
+        except KeyboardInterrupt:
+            log.info("shutting down (interrupt)…")
+        finally:
+            if self.runner.is_busy():
+                log.info("cancelling in-flight grok job(s)…")
+                self.runner.cancel()
+            try:
+                handler.close()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("handler.close: %s", exc)
+            log.info("stopped")
 
     def _remember_event(self, event_ts: str) -> bool:
         """Return True if this event was already handled."""
