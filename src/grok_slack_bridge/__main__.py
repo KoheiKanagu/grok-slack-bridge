@@ -23,10 +23,6 @@ def cmd_serve(_args: argparse.Namespace) -> int:
     from .slack_app import Bridge
 
     config = Config.from_env(require_app_token=True)
-    if config.allow_all_users:
-        logging.getLogger(__name__).warning(
-            "ALLOW_ALL_USERS=1 — any workspace member can drive Grok on this host"
-        )
     if "--always-approve" in config.grok_extra_args or any(
         a.startswith("bypassPermissions") or a == "--yolo" for a in config.grok_extra_args
     ):

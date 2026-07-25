@@ -1,11 +1,10 @@
-"""Grok UserPromptSubmit hook: remote on/off commands + optional user mirror."""
+"""Grok UserPromptSubmit hook: always mirror user text when remote is on."""
 
 from __future__ import annotations
 
 import json
 import logging
 import sys
-from pathlib import Path
 
 from .envutil import load_project_env
 
@@ -28,8 +27,8 @@ def main() -> int:
         return 0
 
     session_id = event.get("sessionId") or event.get("session_id")
-    cwd_raw = event.get("cwd") or event.get("workspaceRoot") or event.get("workspace_root")
-    cwd = Path(cwd_raw).expanduser() if cwd_raw else None
+    if not session_id:
+        return 0
 
     prompt = (
         event.get("prompt")
@@ -44,47 +43,11 @@ def main() -> int:
     if not prompt:
         return 0
 
-    normalized = " ".join(prompt.lower().split())
-
     try:
         from .config import Config
-        from .remote import RemoteError, post_turn_to_mirror, remote_off, remote_on
+        from .remote import post_turn_to_mirror
 
         config = Config.from_env(require_app_token=False)
-
-        # In-TUI control words (no need to leave the terminal)
-        if normalized in {"remote", "remote on", "!remote", "!remote on"}:
-            if not session_id:
-                log.warning("remote on: missing sessionId in hook payload")
-                return 0
-            try:
-                mirror = remote_on(
-                    config,
-                    session_id=str(session_id),
-                    cwd=cwd,
-                )
-                log.info(
-                    "remote ON via TUI session=%s thread=%s",
-                    mirror.session_id,
-                    mirror.thread_ts,
-                )
-            except RemoteError as exc:
-                log.warning("remote on failed: %s", exc)
-            return 0
-
-        if normalized in {"remote off", "!remote off"}:
-            disabled = remote_off(
-                config,
-                session_id=str(session_id) if session_id else None,
-            )
-            log.info("remote OFF via TUI count=%d", len(disabled))
-            return 0
-
-        if not session_id:
-            return 0
-        if not config.mirror_user_prompts:
-            return 0
-
         posted = post_turn_to_mirror(
             config,
             session_id=str(session_id),
@@ -93,8 +56,8 @@ def main() -> int:
         )
         if posted:
             log.info("mirrored user prompt session=%s chars=%d", session_id, len(prompt))
-    except Exception as exc:  # noqa: BLE001
-        log.warning("user prompt hook failed (fail-open): %s", exc)
+    except Exception as exc:  # noqa: BLE001 — hooks fail-open
+        log.warning("user prompt mirror failed (fail-open): %s", exc)
 
     return 0
 

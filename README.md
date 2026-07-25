@@ -10,10 +10,10 @@ Grok Build を Slack と連携するブリッジです。
 
 ## 本命: Remote ミラー（PC セッション → Slack）
 
-PC の TUI で作業し、起動時（または `remote on`）から **同じセッションの原文**が Slack に流れます。
+PC の TUI で作業し、起動時から **同じセッションの原文**が Slack に流れます。
 
 ```
-PC Grok TUI ──SessionStart / remote on──► Slack スレッド
+PC Grok TUI ──SessionStart (auto remote)──► Slack スレッド
      │                                      │
      │  ターン完了 (Stop hook)                │  通知
      └──── 原文 lastAssistantMessage ───────►│
@@ -82,7 +82,7 @@ Slack には短い一行（`📡 remote ON · <session-id> · <cwd>`）だけ立
 |--------|------------------------------|
 | `grok-remote` / `grok-slack-bridge grok` | 起動時（SessionStart） |
 | `.env` で `AUTO_REMOTE=1` | **すべての** grok 起動時 |
-| TUI `remote on` / CLI `remote on` | 手動 |
+| CLI `grok-slack-bridge remote on` | すでに開いている TUI に後から付ける |
 
 ```bash
 uv run grok-slack-bridge remote status
@@ -93,16 +93,17 @@ uv run grok-slack-bridge remote off
 
 - Stop の **`lastAssistantMessage` 原文**（定型フッターなし）
 - 長い応答は **チャットメッセージ分割**のみ
-- ユーザー発話ミラー: `MIRROR_USER_PROMPTS=1` で有効（**既定オフ** — 秘密がプロンプトに混ざる可能性）
+- remote ON 中は **ユーザー発話もそのまま Slack にミラー**（iPhone で会話の文脈を追える）
 
 ### Slack での操作
 
 | 操作 | やり方 |
 |------|--------|
-| 続きを指示 | スレッドに普通に返信 |
+| 続きを指示 | スレッドに普通に返信（**スレッドオーナーのみ**） |
 | 実行中の headless を中断 | **`!cancel`**（このスレッドで `serve` が回した `grok` だけ。TUI は止まらない） |
 
-他の `!` コマンドはありません。cwd / 新規セッションは PC 側（`grok-remote` した場所）で決めます。
+他の `!` コマンドはありません。cwd / 新規セッションは PC 側（`grok-remote` した場所）で決めます。  
+`SLACK_ALLOWED_USERS` にいても、他人の remote スレッドは操作できません。
 
 ### 注意
 
@@ -171,10 +172,9 @@ GROK_DEFAULT_CWD=~                # headless 新規の既定 cwd（任意）
 
 | 変数 | 既定 | 説明 |
 |------|------|------|
-| `SLACK_ALLOWED_USERS` | （必須） | 空は拒否。危険な全開放は `ALLOW_ALL_USERS=1` のみ |
+| `SLACK_ALLOWED_USERS` | （必須） | 操作を許可する Slack ユーザー。空は起動拒否 |
 | `GROK_EXTRA_ARGS` | 空 | `--always-approve` はオプトイン |
-| `MIRROR_USER_PROMPTS` | off | ユーザー発話の Slack ミラー |
-| `STRICT_THREAD_OWNER` | off | スレッドオーナー以外の継続を拒否 |
+| `AUTO_REMOTE` | off | すべての grok 起動で remote ON |
 
 状態ファイル: `~/.grok/slack-bridge/mirrors.json`, `sessions.json`（ホーム配下・リポジトリ外）
 

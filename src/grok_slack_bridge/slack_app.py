@@ -30,7 +30,6 @@ class Bridge:
         self.runner = GrokRunner(config)
         self._thread_locks: dict[str, threading.Lock] = {}
         self._meta_lock = threading.Lock()
-        # event_ts → monotonic time; drop app_mention/message duplicates
         self._seen_events: dict[str, float] = {}
 
         self.app = App(token=config.slack_bot_token)
@@ -53,9 +52,7 @@ class Bridge:
             "starting Socket Mode bridge default_cwd=%s state=%s allowlist=%s",
             self.config.default_cwd,
             self.config.state_dir,
-            "open"
-            if not self.config.allowed_users
-            else ",".join(sorted(self.config.allowed_users)),
+            ",".join(sorted(self.config.allowed_users)),
         )
         if not self.config.slack_app_token:
             raise SystemExit("SLACK_APP_TOKEN is required for serve")
@@ -66,7 +63,6 @@ class Bridge:
         """Return True if this event was already handled."""
         now = time.monotonic()
         with self._meta_lock:
-            # GC
             stale = [k for k, t in self._seen_events.items() if now - t > 120]
             for k in stale:
                 del self._seen_events[k]
@@ -86,7 +82,7 @@ class Bridge:
             return True
         if self._is_dm(event):
             return True
-        # Channel / group: only thread replies for known sessions (no bare chatter)
+        # Channel: only thread replies for known remote/session threads
         thread_ts = event.get("thread_ts")
         ts = event.get("ts")
         channel = event.get("channel")
@@ -94,11 +90,19 @@ class Bridge:
             return False
         if self.store.get(channel, thread_ts) is not None:
             return True
-        # Reload from disk so `remote on` outside this process is visible
         self.mirrors = MirrorStore(self.config.state_dir)
         return self.mirrors.find_by_thread(channel, thread_ts) is not None
 
-    # --- message handling -------------------------------------------------
+    def _thread_owner(self, channel: str, thread_ts: str) -> str | None:
+        """Slack user id (U…) that owns this thread, if known."""
+        sess = self.store.get(channel, thread_ts)
+        if sess and sess.owner_user_id and sess.owner_user_id.startswith("U"):
+            return sess.owner_user_id
+        self.mirrors = MirrorStore(self.config.state_dir)
+        mirror = self.mirrors.find_by_thread(channel, thread_ts)
+        if mirror and mirror.owner_user_id and mirror.owner_user_id.startswith("U"):
+            return mirror.owner_user_id
+        return None
 
     def _handle_message(
         self,
@@ -128,8 +132,6 @@ class Bridge:
         if not channel or not ts:
             return
 
-        # Accept before dedupe: channel message events often arrive first and
-        # must not consume the ts before app_mention is handled.
         if not self._should_accept(event, from_mention=from_mention):
             return
 
@@ -147,25 +149,15 @@ class Bridge:
             return
 
         thread_ts = event.get("thread_ts") or ts
-        sess_preview = self.store.get(channel, thread_ts)
-        if (
-            self.config.strict_thread_owner
-            and sess_preview
-            and sess_preview.owner_user_id
-            and sess_preview.owner_user_id.startswith("U")
-            and sess_preview.owner_user_id != user
-        ):
+        owner = self._thread_owner(channel, thread_ts)
+        if owner and owner != user:
             say(
-                text=(
-                    f"このスレッドのオーナーは <@{sess_preview.owner_user_id}> です"
-                    "（`STRICT_THREAD_OWNER=1`）。"
-                ),
+                text=f"このスレッドのオーナーは <@{owner}> のみ操作できます。",
                 thread_ts=thread_ts,
             )
             return
 
         text = (event.get("text") or "").strip()
-        # Strip bot mention for channel messages
         text = re.sub(r"<@[^>]+>", "", text).strip()
 
         job_key = SessionStore.make_key(channel, thread_ts)
@@ -191,15 +183,9 @@ class Bridge:
             thread_ts=thread_ts,
             message_ts=message_ts,
             job_key=job_key,
-            force_new=False,
             say=say,
             client=client,
         )
-
-    def _cwd_for(self, sess: ThreadSession | None) -> str:
-        if sess:
-            return sess.cwd
-        return str(self.config.default_cwd)
 
     def _lock_for(self, job_key: str) -> threading.Lock:
         with self._meta_lock:
@@ -218,7 +204,6 @@ class Bridge:
         thread_ts: str,
         message_ts: str,
         job_key: str,
-        force_new: bool,
         say,  # noqa: ANN001
         client,  # noqa: ANN001
     ) -> None:
@@ -242,7 +227,6 @@ class Bridge:
                     thread_ts=thread_ts,
                     message_ts=message_ts,
                     job_key=job_key,
-                    force_new=force_new,
                     say=say,
                     client=client,
                 )
@@ -258,55 +242,48 @@ class Bridge:
         thread_ts: str,
         message_ts: str,
         job_key: str,
-        force_new: bool,
         say,  # noqa: ANN001
         client,  # noqa: ANN001
     ) -> None:
-        # Pick up remote-mirror mapping written by CLI / TUI hooks
         self.mirrors = MirrorStore(self.config.state_dir)
         mirror = self.mirrors.find_by_thread(channel, thread_ts)
-
         sess = self.store.get(channel, thread_ts)
+
         if sess is None and mirror is not None:
             sess = ThreadSession(
                 channel=channel,
                 thread_ts=thread_ts,
                 session_id=mirror.session_id,
                 cwd=mirror.cwd,
-                owner_user_id=user,
+                owner_user_id=mirror.owner_user_id or user,
             )
             self.store.upsert(sess)
 
-        cwd = Path(self._cwd_for(sess))
-        session_id = None if force_new else (sess.session_id if sess else None)
-        if session_id is None and mirror and not force_new:
-            session_id = mirror.session_id
-            cwd = Path(mirror.cwd)
-
-        if sess is None or force_new:
+        if sess is None:
+            cwd = self.config.default_cwd
+            session_id = None
             self.store.upsert(
                 ThreadSession(
                     channel=channel,
                     thread_ts=thread_ts,
-                    session_id=session_id,
+                    session_id=None,
                     cwd=str(cwd),
                     owner_user_id=user,
-                    message_count=0 if force_new else (sess.message_count if sess else 0),
+                    message_count=0,
                 )
             )
         else:
-            # Keep cwd stable for existing session
             cwd = Path(sess.cwd)
+            session_id = sess.session_id
+            if session_id is None and mirror is not None:
+                session_id = mirror.session_id
+                cwd = Path(mirror.cwd)
 
         def react(name: str) -> None:
-            add_reaction(
-                client, channel=channel, timestamp=message_ts, name=name
-            )
+            add_reaction(client, channel=channel, timestamp=message_ts, name=name)
 
         def unreact(name: str) -> None:
-            remove_reaction(
-                client, channel=channel, timestamp=message_ts, name=name
-            )
+            remove_reaction(client, channel=channel, timestamp=message_ts, name=name)
 
         react("hourglass_flowing_sand")
 
@@ -322,7 +299,7 @@ class Bridge:
 
         result = self.runner.run(
             prompt=prompt,
-            cwd=cwd,
+            cwd=Path(cwd),
             session_id=session_id,
             job_key=job_key,
         )
