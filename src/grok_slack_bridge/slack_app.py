@@ -40,11 +40,8 @@ class Bridge:
 
         @app.event("message")
         def on_message(event, say, client, logger):  # noqa: ANN001
-            self._handle_message(event, say, client, logger, from_mention=False)
-
-        @app.event("app_mention")
-        def on_mention(event, say, client, logger):  # noqa: ANN001
-            self._handle_message(event, say, client, logger, from_mention=True)
+            # Only message events — no app_mention / DM entrypoints.
+            self._handle_message(event, say, client, logger)
 
     def run(self) -> None:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
@@ -71,22 +68,17 @@ class Bridge:
             self._seen_events[event_ts] = now
             return False
 
-    def _is_dm(self, event: dict) -> bool:
-        if event.get("channel_type") == "im":
-            return True
+    def _should_accept(self, event: dict) -> bool:
+        """Only replies inside threads already bound to a remote/session."""
+        # Ignore DMs entirely (channel ids start with D)
         channel = event.get("channel") or ""
-        return channel.startswith("D")
+        if channel.startswith("D") or event.get("channel_type") == "im":
+            return False
 
-    def _should_accept(self, event: dict, *, from_mention: bool) -> bool:
-        if from_mention:
-            return True
-        if self._is_dm(event):
-            return True
-        # Channel: only thread replies for known remote/session threads
         thread_ts = event.get("thread_ts")
         ts = event.get("ts")
-        channel = event.get("channel")
         if not thread_ts or not channel or thread_ts == ts:
+            # Top-level channel messages (including @mentions) are ignored
             return False
         if self.store.get(channel, thread_ts) is not None:
             return True
@@ -110,8 +102,6 @@ class Bridge:
         say,  # noqa: ANN001
         client,  # noqa: ANN001
         logger,  # noqa: ANN001
-        *,
-        from_mention: bool = False,
     ) -> None:
         if event.get("bot_id") or event.get("subtype") in {
             "bot_message",
@@ -132,11 +122,13 @@ class Bridge:
         if not channel or not ts:
             return
 
-        if not self._should_accept(event, from_mention=from_mention):
+        if not self._should_accept(event):
             return
 
         if self._remember_event(ts):
             return
+
+        thread_ts = event.get("thread_ts") or ts
 
         if not self.config.is_user_allowed(user):
             say(
@@ -144,11 +136,10 @@ class Bridge:
                     "このボットを使う権限がありません"
                     "（`SLACK_ALLOWED_USERS` を確認してください）。"
                 ),
-                thread_ts=event.get("thread_ts") or ts,
+                thread_ts=thread_ts,
             )
             return
 
-        thread_ts = event.get("thread_ts") or ts
         owner = self._thread_owner(channel, thread_ts)
         if owner and owner != user:
             say(
@@ -158,6 +149,7 @@ class Bridge:
             return
 
         text = (event.get("text") or "").strip()
+        # Mentions in a thread reply are cosmetic only; strip for the prompt
         text = re.sub(r"<@[^>]+>", "", text).strip()
 
         job_key = SessionStore.make_key(channel, thread_ts)
@@ -245,11 +237,16 @@ class Bridge:
         say,  # noqa: ANN001
         client,  # noqa: ANN001
     ) -> None:
+        # Only known remote/session threads reach here (_should_accept).
         self.mirrors = MirrorStore(self.config.state_dir)
         mirror = self.mirrors.find_by_thread(channel, thread_ts)
         sess = self.store.get(channel, thread_ts)
 
-        if sess is None and mirror is not None:
+        if sess is None:
+            if mirror is None:
+                log.warning("no session/mirror for %s:%s", channel, thread_ts)
+                say(text="このスレッドは remote に紐づいていません。", thread_ts=thread_ts)
+                return
             sess = ThreadSession(
                 channel=channel,
                 thread_ts=thread_ts,
@@ -259,25 +256,11 @@ class Bridge:
             )
             self.store.upsert(sess)
 
-        if sess is None:
-            cwd = self.config.default_cwd
-            session_id = None
-            self.store.upsert(
-                ThreadSession(
-                    channel=channel,
-                    thread_ts=thread_ts,
-                    session_id=None,
-                    cwd=str(cwd),
-                    owner_user_id=user,
-                    message_count=0,
-                )
-            )
-        else:
-            cwd = Path(sess.cwd)
-            session_id = sess.session_id
-            if session_id is None and mirror is not None:
-                session_id = mirror.session_id
-                cwd = Path(mirror.cwd)
+        cwd = Path(sess.cwd)
+        session_id = sess.session_id
+        if session_id is None and mirror is not None:
+            session_id = mirror.session_id
+            cwd = Path(mirror.cwd)
 
         def react(name: str) -> None:
             add_reaction(client, channel=channel, timestamp=message_ts, name=name)
@@ -291,7 +274,7 @@ class Bridge:
             text=(
                 f"⏳ Grok 実行中…\n"
                 f"• cwd: `{cwd}`\n"
-                f"• session: `{session_id or 'new'}`"
+                f"• session: `{session_id or '—'}`"
             ),
             thread_ts=thread_ts,
         )
